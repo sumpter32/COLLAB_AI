@@ -1,0 +1,107 @@
+version: "3.9"
+
+services:
+  collab-postgres:
+    image: pgvector/pgvector:pg16
+    container_name: collab-postgres
+    environment:
+      POSTGRES_DB: collab
+      POSTGRES_USER: collab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-strongpassword}
+    volumes:
+      - collab-pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - collab-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U collab"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  collab-redis:
+    image: redis:7-alpine
+    container_name: collab-redis
+    volumes:
+      - collab-redisdata:/data
+    networks:
+      - collab-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  collab-api:
+    build:
+      context: ./packages/api
+      dockerfile: Dockerfile
+    container_name: collab-api
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://collab:${POSTGRES_PASSWORD:-strongpassword}@collab-postgres:5432/collab
+      REDIS_URL: redis://collab-redis:6379
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      OPENAI_BASE_URL: http://host.docker.internal:3008/v1  # Use your existing Open WebUI
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-local}
+      PORT: 3000
+    ports:
+      - "3456:3000"  # Changed port to avoid conflict with your hedgedoc
+    depends_on:
+      collab-postgres:
+        condition: service_healthy
+      collab-redis:
+        condition: service_healthy
+    networks:
+      - collab-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  collab-worker:
+    build:
+      context: ./packages/worker
+      dockerfile: Dockerfile
+    container_name: collab-worker
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://collab:${POSTGRES_PASSWORD:-strongpassword}@collab-postgres:5432/collab
+      REDIS_URL: redis://collab-redis:6379
+      OPENAI_BASE_URL: http://host.docker.internal:3008/v1  # Use your existing Open WebUI
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-local}
+      CONTEXT_MAX_INPUT_TOKENS: ${CONTEXT_MAX_INPUT_TOKENS:-3072}
+    depends_on:
+      collab-postgres:
+        condition: service_healthy
+      collab-redis:
+        condition: service_healthy
+    networks:
+      - collab-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      replicas: 2
+
+  collab-frontend:
+    build:
+      context: ./packages/frontend
+      dockerfile: Dockerfile
+    container_name: collab-frontend
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:3456}
+      VITE_WS_URL: ${VITE_WS_URL:-ws://localhost:3456}
+    ports:
+      - "5173:80"
+    depends_on:
+      - collab-api
+    networks:
+      - collab-network
+
+volumes:
+  collab-pgdata:
+  collab-redisdata:
+
+networks:
+  collab-network:
+    driver: bridge
